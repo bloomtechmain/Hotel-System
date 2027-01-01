@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { MenuItem } from '../shared/types.ts';
+import type { MenuItem, SummaryReport } from '../shared/types.ts';
 import { createApp } from '../server/app.ts';
 import * as core from '../server/core.ts';
 import { DB } from '../server/db.ts';
@@ -133,6 +133,52 @@ test('a weighted average item is costed at the average, FIFO items are not', () 
   assert.throws(() => core.addStockItem(db, { name: 'Flour', unit: 'g', category: 'Dry', method: 'average', hotels: [{ hotel_id: 2, qty: 1, cost: 1, reorder_level: 0 }] }), /costed the other way/);
 });
 
+test('a count or price correction can go to a chosen batch', () => {
+  const { db, rice, egg, deliver, sell } = setup();
+  deliver(1, rice, 1000, 1000, '2026-01-02'); deliver(1, rice, 1000, 2000, '2026-01-03'); deliver(1, egg, 10, 100, '2026-01-02');
+  const batches = () => core.stock(db, [1], true).find((s) => s.id === rice)!.batches;
+  const [old, recent] = batches().map((b) => b.id), at = { hotelId: 1, ingredientId: rice, reason: 'Count' };
+  const left = () => batches().map((b) => b.qty_left);
+  core.adjustStock(db, { ...at, counted: 1700, batchId: recent });
+  assert.deepEqual(left(), [1000, 700]);
+  core.adjustStock(db, { ...at, counted: 1900, batchId: old });
+  assert.deepEqual(left(), [1200, 700]);
+  assert.throws(() => core.adjustStock(db, { ...at, counted: 1000, batchId: recent }), /not have enough/);
+  assert.throws(() => core.adjustStock(db, { hotelId: 2, ingredientId: rice, reason: 'x', counted: 5, batchId: old }), /no stock left/);
+  core.adjustStock(db, { ...at, counted: 1800 }); // automatic is still oldest first
+  assert.deepEqual(left(), [1100, 700]);
+
+  const sale = sell(1, '2026-01-06 12:00:00'), cogs = () => reports.orderDetail(db, [1], sale, true).cogs;
+  assert.equal(cogs(), 110);
+  core.setBatchPrice(db, { ...at, batchId: old, unitCost: 5 });
+  assert.deepEqual(batches().map((b) => b.unit_cost), [5, 2]);
+  assert.equal(cogs(), 110); // what was sold keeps its cost
+  assert.equal(reports.orderDetail(db, [1], sell(1, '2026-01-07 12:00:00'), true).cogs, 510);
+  core.setBatchPrice(db, { ...at, unitCost: 3 });
+  assert.deepEqual(batches().map((b) => b.unit_cost), [3, 3]);
+  assert.throws(() => core.setBatchPrice(db, { ...at, batchId: old, unitCost: NaN }), /Enter a price/);
+  assert.throws(() => core.setBatchPrice(db, { ...at, hotelId: 2, batchId: old, unitCost: 1 }), /no stock left/);
+
+  const salt = core.addStockItem(db, { name: 'Salt', unit: 'g', category: 'Dry', method: 'average', hotels: [{ hotel_id: 1, qty: 10, cost: 10, reorder_level: 0 }] }, '2026-01-02 08:00:00');
+  deliver(1, salt, 10, 30, '2026-01-03');
+  const rows = () => core.stock(db, [1], true).find((s) => s.id === salt)!.batches;
+  core.setBatchPrice(db, { hotelId: 1, ingredientId: salt, batchId: rows()[0].id, unitCost: 4 });
+  assert.deepEqual(rows().map((b) => b.unit_cost), [4, 4]); // one price for an average item
+});
+
+test('the cashier can leave out service or tax', () => {
+  const { db, rice, egg, item, deliver, ver } = setup();
+  deliver(1, rice, 1000, 1000, '2026-01-02'); deliver(1, egg, 10, 100, '2026-01-02');
+  const bill = (x: { service?: boolean; tax?: boolean }) => {
+    const o = reports.orderDetail(db, [1], core.placeOrder(db, 1, { type: 'takeaway', payment: 'cash', ...x, lines: [{ item_id: item, version_id: ver(), qty: 1 }] }, 'lakeside'), false);
+    return [o.service, o.tax, o.total];
+  };
+  assert.deepEqual(bill({}), [100, 88, 1188]); // 10% service, then 8% tax
+  assert.deepEqual(bill({ service: false, tax: true }), [0, 80, 1080]);
+  assert.deepEqual(bill({ service: true, tax: false }), [100, 0, 1100]);
+  assert.deepEqual(bill({ service: false, tax: false }), [0, 0, 1000]);
+});
+
 test('there are always exactly two hotels', () => {
   const { db } = setup();
   assert.throws(() => db.raw.exec(`INSERT INTO hotels VALUES (3,'X','X','','','',0,0,1,1,'')`), /CHECK/);
@@ -159,13 +205,19 @@ test('API: a hotel sees only itself, no costs, and no hub actions', async () => 
   assert.equal(menu[0].portions, 10);
   assert.equal((await station(`/menu/${item}/history`)).status, 404);
   for (const p of ['summary', 'items', 'stock', 'recipes']) assert.equal((await lake(`/reports/${p}?from=2026-01-01&to=2026-01-31`)).status, 403);
-  for (const [p, m] of [['/stock/items', 'POST'], ['/stock/adjust', 'POST'], ['/stock/level', 'PUT'], [`/menu/${item}/versions`, 'POST'], ['/menu', 'POST'], ['/purchases/1/post', 'POST'], ['/purchases/1/reject', 'POST'], ['/orders/1/void', 'POST'], ['/hotels/1', 'PATCH'], ['/group', 'PATCH'], ['/ingredients', 'POST'], [`/menu/${item}`, 'PATCH']])
+  for (const [p, m] of [['/stock/items', 'POST'], ['/stock/adjust', 'POST'], ['/stock/level', 'PUT'], ['/stock/price', 'PUT'], [`/menu/${item}/versions`, 'POST'], ['/menu', 'POST'], ['/purchases/1/post', 'POST'], ['/purchases/1/reject', 'POST'], ['/orders/1/void', 'POST'], ['/hotels/1', 'PATCH'], ['/group', 'PATCH'], ['/ingredients', 'POST'], [`/menu/${item}`, 'PATCH']])
     assert.equal((await lake(p, m, {})).status, 403, `${m} ${p}`);
 
   const order = { type: 'table', place: '3', payment: 'card', lines: [{ item_id: item, version_id: ver(), qty: 1 }] };
   const placed = await lake('/orders', 'POST', order);
   assert.equal(placed.status, 201);
   const receipt = await placed.json() as { id: number; total: number };
+  const today = core.day(), span = `from=${today}&to=${today}`, get = async (who: typeof lake, p: string) => (await who(p)).json();
+  assert.deepEqual(await get(lake, `/sales/days?hotel=2&${span}`), [{ day: today, hotel_id: 1, orders: 1, revenue: 1000, cogs: 110 }]);
+  for (const p of ['days', 'items']) assert.deepEqual(await get(station, `/sales/${p}?hotel=1&${span}`), []);
+  const other = await get(station, `/sales/summary?hotel=1&${span}`) as SummaryReport;
+  assert.deepEqual([other.hotels.map((x) => [x.hotel_id, x.now.revenue]), other.series.some((x) => x.h1)], [[[2, 0]], false]);
+  assert.equal((await get(hub, `/sales/days?${span}`) as unknown[]).length, 1);
   assert.equal(receipt.total, 1188); // 1000 + 10% service, then 8% tax
   assert.equal((await station(`/orders/${receipt.id}`)).status, 404);
   assert.equal((await station('/orders', 'POST', order)).status, 404);

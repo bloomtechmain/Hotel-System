@@ -14,8 +14,8 @@ Sample prices are in LKR. The hub can change the currency label under Hotels; am
 | Login | Password | Sees |
 | --- | --- | --- |
 | Main hub | demo | Everything: overview, purchases, stock, menus, reports, hotel settings |
-| Lakeside Hotel | demo | POS, stock, recipes |
-| Station Hotel | demo | POS, stock, recipes |
+| Lakeside Hotel | demo | POS, stock, recipes, own sales and profit |
+| Station Hotel | demo | POS, stock, recipes, own sales and profit |
 
 To use it from other devices on the same network, set `HOST=0.0.0.0` (PowerShell: `$env:HOST='0.0.0.0'; npm start`)
 and change the hotel passwords first, under Hotels. This is a demo: put HTTPS in front of it before real use.
@@ -30,7 +30,7 @@ data lives in memory and goes back to fresh sample data at any time. For real us
 - **Weighted average.** Chosen per item when the hub adds it under Stock. Each receipt resets the item's open batches to the new average cost, per hotel. The method is fixed once the item has held stock.
 - **Recipe versions.** Changing a recipe or price adds a version from that moment on; old versions are read-only in the database. Each sale points at its version, so past reports do not change.
 - **Two hotels.** The database refuses a third hotel or a deletion, and the API has no route for either. The hub can configure both.
-- **Hotel access** is enforced on the server. Hotels get no batch costs, margins, reports or data from the other hotel.
+- **Hotel access** is enforced on the server. Hotels see their own sales and profit under Sales. They get no batch costs, hub reports or data from the other hotel.
 - **Voids** (hub only) return stock to the same batches and remove the sale from its original date's report.
 
 ## On screen

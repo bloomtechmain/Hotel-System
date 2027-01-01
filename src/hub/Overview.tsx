@@ -3,6 +3,7 @@ import type { ItemReportRow, MenuItem, OrderSummary, Purchase, StockRow, Summary
 import { amount, currency, fmtDate, fmtTime, hotelFilter, money, num, pct, period, periods, qty, today, useData, type Period } from '../lib';
 import { Empty, HotelFilter, HotelTag, Loading, orderPlace, OrderDialog, PeriodPicker, Rolling, Seg, useMe } from '../ui';
 import { LineChart } from '../LineChart';
+import { Today } from '../Today';
 import { isDrink, Plate } from '../Plate';
 import { isLow } from '../Stock';
 
@@ -24,34 +25,44 @@ function Pass({ h }: { h: number }) {
 }
 
 type Rank = 'revenue' | 'profit' | 'qty';
-function Dishes({ items, menu }: { items: ItemReportRow[]; menu: MenuItem[] }) {
-  const [by, setBy] = useState<Rank>('revenue');
+export function Dishes({ items, menu }: { items: ItemReportRow[]; menu: MenuItem[] }) {
+  const [by, setBy] = useState<Rank>('revenue'), hub = useMe().role === 'hub';
   const all = [...Map.groupBy(items, (r) => r.item_id).values()].map((v) => { const t = v.reduce((a, r) => ({ qty: a.qty + r.qty, revenue: a.revenue + r.revenue, cogs: a.cogs + r.cogs }), { qty: 0, revenue: 0, cogs: 0 }); return { id: v[0].item_id, name: v[0].name, h: v[0].hotel_id, ...t, profit: t.revenue - t.cogs }; });
   const rank = new Map([...all].sort((a, b) => b[by] - a[by]).map((d, i) => [d.id, i])), max = Math.max(1, ...all.map((d) => d[by])), rows = Math.min(12, all.length);
   return <section className="sheet"><div className="head inner"><h2>Dishes</h2><Seg label="Rank by" value={by} onChange={setBy} options={[{ value: 'revenue', label: 'Sales' }, { value: 'profit', label: 'Profit' }, { value: 'qty', label: 'Sold' }]} /></div>
-    {!all.length ? <Empty>No sales in this period.</Empty> : <div className="race" style={{ height: rows * 58 }}>{all.map((d) => { const r = rank.get(d.id)!, m = menu.find((x) => x.id === d.id); return <button key={d.id} data-h={d.h} className={r < rows ? '' : 'off'} tabIndex={r < rows ? 0 : -1} aria-hidden={r >= rows} style={{ transform: `translateY(${Math.min(r, rows) * 58}px)` }} onClick={() => { hotelFilter.set(d.h); location.hash = `#/menus/${d.id}`; }}>
-      {m ? <Plate lines={m.lines} drink={isDrink(m.category)} /> : <span />}<span className="who"><b>{d.name}</b><HotelTag id={d.h} /></span><span className="track"><i style={{ width: `${(d[by] / max) * 100}%` }} /></span><span className="n">{by === 'qty' ? num(d.qty) : amount(d[by], 0)}</span></button>; })}</div>}
+    {!all.length ? <Empty>No sales in this period.</Empty> : <div className="race" style={{ height: rows * 58 }}>{all.map((d) => { const r = rank.get(d.id)!, m = menu.find((x) => x.id === d.id); return <button key={d.id} data-h={d.h} className={r < rows ? '' : 'off'} tabIndex={r < rows ? 0 : -1} aria-hidden={r >= rows} style={{ transform: `translateY(${Math.min(r, rows) * 58}px)` }} onClick={() => { if (hub) hotelFilter.set(d.h); location.hash = `#/${hub ? 'menus' : 'recipes'}/${d.id}`; }}>
+      {m ? <Plate lines={m.lines} drink={isDrink(m.category)} /> : <span />}<span className="who"><b>{d.name}</b>{hub && <HotelTag id={d.h} />}</span><span className="track"><i style={{ width: `${(d[by] / max) * 100}%` }} /></span><span className="n">{by === 'qty' ? num(d.qty) : amount(d[by], 0)}</span></button>; })}</div>}
     <p className="muted small-print">{by === 'qty' ? 'Portions sold' : `In ${currency.get()}, before tax and service`}. Open a dish to see its recipe.</p></section>;
 }
 
-export function Overview() {
-  const { hotels } = useMe(), h = hotelFilter.use(), p = period.use(), qs = `hotel=${h}&from=${p.from}&to=${p.to}`, [back, setBack] = useState<Period | null>(null);
-  const { data: s, error } = useData<SummaryReport>(`/reports/summary?${qs}`), { data: items } = useData<ItemReportRow[]>(`/reports/items?${qs}`), { data: menu } = useData<MenuItem[]>('/menu');
-  const { data: stock } = useData<StockRow[]>(`/stock?hotel=${h}`), { data: waiting } = useData<Purchase[]>(`/purchases?status=pending&hotel=${h}`);
-  if (!s) return <Loading error={error} />;
-  const now = sum(s.hotels.map((x) => x.now)), prev = sum(s.hotels.map((x) => x.prev)), avg = (t: Totals) => (t.orders ? t.revenue / t.orders : 0);
-  const shown = hotels.filter((x) => s.hotels.some((y) => y.hotel_id === x.id)), low = (stock ?? []).filter(isLow).sort((a, b) => a.on_hand / a.reorder_level - b.on_hand / b.reorder_level);
+const avg = (t: Totals) => (t.orders ? t.revenue / t.orders : 0);
+/** The coloured top of the hub's overview and of a hotel's sales page: the period, its totals and the chart. */
+export function SalesBand({ s }: { s: SummaryReport }) {
+  const { hotels, role } = useMe(), p = period.use(), [back, setBack] = useState<Period | null>(null);
+  const now = sum(s.hotels.map((x) => x.now)), prev = sum(s.hotels.map((x) => x.prev)), shown = hotels.filter((x) => s.hotels.some((y) => y.hotel_id === x.id));
   const zoom = (from: string, to: string) => { if (p.key !== 'custom') setBack(p); period.set({ key: 'custom', from, to }); };
   const zoomed = back && p.key === 'custom';
-  const duel: [string, (t: Totals) => number, (n: number) => string][] = [['Net sales', (t) => t.revenue, (n) => amount(n, 0)], ['Gross profit', (t) => t.revenue - t.cogs, (n) => amount(n, 0)], ['Orders', (t) => t.orders, (n) => num(n)], ['Average order', avg, (n) => amount(n, 0)], ['Food cost', (t) => (t.revenue ? (t.cogs / t.revenue) * 100 : 0), (n) => `${n.toFixed(1)}%`], ['Stock written off', (t) => t.waste, (n) => amount(n, 0)]];
-  return <>
+  return (
     <section className="band">
-      <div className="band-top"><HotelFilter /><PeriodPicker />{zoomed && <button className="back" onClick={() => { period.set(back); setBack(null); }}>← Back to {periods().find((x) => x.key === back.key)?.label ?? 'before'}</button>}</div>
+      <div className="band-top">{role === 'hub' && <HotelFilter />}<PeriodPicker />{zoomed && <button className="back" onClick={() => { period.set(back); setBack(null); }}>← Back to {periods().find((x) => x.key === back.key)?.label ?? 'before'}</button>}</div>
       <div className="hero"><div><h1>Net sales{p.from === p.to ? `, ${fmtDate(p.from)}` : ''}</h1><strong className="huge"><Rolling value={now.revenue} format={(v) => money(v, 0)} /></strong></div>
         <dl><div><dt>Against the {s.prev_from === s.prev_to ? 'day' : 'period'} before</dt><dd><Delta now={now.revenue} prev={prev.revenue} /></dd></div><div><dt>Gross profit</dt><dd><Rolling value={now.revenue - now.cogs} format={(v) => amount(v, 0)} /></dd></div><div><dt>Food cost</dt><dd>{pct(now.cogs, now.revenue)}</dd></div><div><dt>Orders</dt><dd><Rolling value={now.orders} format={(v) => num(v)} /></dd></div><div><dt>Average order</dt><dd><Rolling value={avg(now)} format={(v) => amount(v, 0)} /></dd></div></dl></div>
       <LineChart data={s} hotels={shown} onPick={zoom} />
       <div className="legend">{shown.map((x) => <span key={x.id} className="htag" data-h={x.id}>{x.name}</span>)}<span className="muted push">{currency.get()} by {s.bucket}{p.to === today() && ', today still in progress'}</span></div>
     </section>
+  );
+}
+
+export function Overview() {
+  const h = hotelFilter.use(), p = period.use(), qs = `hotel=${h}&from=${p.from}&to=${p.to}`;
+  const { data: s, error } = useData<SummaryReport>(`/reports/summary?${qs}`), { data: items } = useData<ItemReportRow[]>(`/reports/items?${qs}`), { data: menu } = useData<MenuItem[]>('/menu');
+  const { data: stock } = useData<StockRow[]>(`/stock?hotel=${h}`), { data: waiting } = useData<Purchase[]>(`/purchases?status=pending&hotel=${h}`);
+  if (!s) return <Loading error={error} />;
+  const low = (stock ?? []).filter(isLow).sort((a, b) => a.on_hand / a.reorder_level - b.on_hand / b.reorder_level);
+  const duel: [string, (t: Totals) => number, (n: number) => string][] = [['Net sales', (t) => t.revenue, (n) => amount(n, 0)], ['Gross profit', (t) => t.revenue - t.cogs, (n) => amount(n, 0)], ['Orders', (t) => t.orders, (n) => num(n)], ['Average order', avg, (n) => amount(n, 0)], ['Food cost', (t) => (t.revenue ? (t.cogs / t.revenue) * 100 : 0), (n) => `${n.toFixed(1)}%`], ['Stock written off', (t) => t.waste, (n) => amount(n, 0)]];
+  return <>
+    <SalesBand s={s} />
+    <Today h={h} />
     <Pass h={h} />
     <div className="cols"><Dishes items={items ?? []} menu={menu ?? []} />
       <div className="stack">

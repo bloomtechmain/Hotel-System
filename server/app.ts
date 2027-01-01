@@ -114,6 +114,11 @@ export function createApp(db: DB) {
     return c.json(reports.orderDetail(db, [u.hotel_id!], oid, false), 201);
   });
 
+  // Sales and profit. `scope` keeps a hotel to its own figures; the full reports below stay with the hub.
+  app.get('/sales/summary', (c) => c.json(reports.summary(db, scope(c), rng(c))));
+  app.get('/sales/items', (c) => c.json(reports.itemReport(db, scope(c), rng(c))));
+  app.get('/sales/days', (c) => c.json(reports.daily(db, scope(c), rng(c))));
+
   // ---- hub only
   app.post('/ingredients', async (c) => {
     hubOnly(c);
@@ -133,7 +138,14 @@ export function createApp(db: DB) {
   app.post('/stock/adjust', async (c) => {
     hubOnly(c);
     const b = await body(c);
-    core.adjustStock(db, { hotelId: b.hotel_id, ingredientId: b.ingredient_id, counted: b.counted, reason: String(b.reason ?? '') });
+    core.adjustStock(db, { hotelId: b.hotel_id, ingredientId: b.ingredient_id, counted: b.counted, reason: String(b.reason ?? ''), batchId: b.batch_id });
+    changed(b.hotel_id);
+    return c.json({ ok: true });
+  });
+  app.put('/stock/price', async (c) => {
+    hubOnly(c);
+    const b = await body(c);
+    core.setBatchPrice(db, { hotelId: b.hotel_id, ingredientId: b.ingredient_id, batchId: b.batch_id, unitCost: b.unit_cost });
     changed(b.hotel_id);
     return c.json({ ok: true });
   });

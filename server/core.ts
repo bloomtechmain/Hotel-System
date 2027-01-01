@@ -48,11 +48,11 @@ function addBatch(db: DB, b: { hotelId: number; ingredientId: number; purchaseId
   settleAverage(db, b.hotelId, b.ingredientId);
 }
 
-/** Take `qty` from the oldest batches first. Returns the exact cost of what was taken, in cents. */
-function consumeFifo(db: DB, a: { hotelId: number; ingredientId: number; qty: number; kind: 'sale' | 'adjust'; orderId?: number; reason?: string; ts: string }) {
+/** Take `qty` from the oldest batches first, or from one chosen batch. Returns the exact cost of what was taken, in cents. */
+function consumeFifo(db: DB, a: { hotelId: number; ingredientId: number; qty: number; kind: 'sale' | 'adjust'; batchId?: number | null; orderId?: number; reason?: string; ts: string }) {
   let need = r6(a.qty), cost = 0;
   const open = db.all<{ id: number; qty_left: number; unit_cost: number }>(
-    'SELECT id, qty_left, unit_cost FROM batches WHERE hotel_id = ? AND ingredient_id = ? AND qty_left > 0 ORDER BY received_on, id', a.hotelId, a.ingredientId);
+    'SELECT id, qty_left, unit_cost FROM batches WHERE hotel_id = ? AND ingredient_id = ? AND qty_left > 0 AND id = COALESCE(?, id) ORDER BY received_on, id', a.hotelId, a.ingredientId, a.batchId ?? null);
   for (const b of open) {
     if (need <= 0) break;
     const take = Math.min(need, b.qty_left);
@@ -66,7 +66,13 @@ function consumeFifo(db: DB, a: { hotelId: number; ingredientId: number; qty: nu
   return cost;
 }
 
-export function adjustStock(db: DB, a: { hotelId: number; ingredientId: number; counted: number; reason: string; ts?: string }) {
+/** A batch that still has stock, checked to belong to this hotel and item. */
+const openBatch = (db: DB, a: { hotelId: number; ingredientId: number }, batchId: number) =>
+  db.get<{ id: number; qty_left: number; unit_cost: number }>('SELECT id, qty_left, unit_cost FROM batches WHERE id = ? AND hotel_id = ? AND ingredient_id = ? AND qty_left > 0', batchId, a.hotelId, a.ingredientId)
+    ?? fail('That batch has no stock left. Close this and choose again', 409);
+
+/** Without `batchId` a shortage comes off the oldest batches and a surplus becomes a new batch. */
+export function adjustStock(db: DB, a: { hotelId: number; ingredientId: number; counted: number; reason: string; batchId?: number | null; ts?: string }) {
   if (!a.reason.trim()) fail('Give a reason for the adjustment');
   if (!(a.counted >= 0)) fail('The counted quantity cannot be negative');
   const ts = a.ts ?? stamp();
@@ -74,11 +80,34 @@ export function adjustStock(db: DB, a: { hotelId: number; ingredientId: number; 
     hotel(db, a.hotelId);
     const diff = r6(a.counted - onHand(db, a.hotelId, a.ingredientId));
     if (diff === 0) fail('The count matches the current stock, so there is nothing to change');
-    if (diff < 0) consumeFifo(db, { ...a, qty: -diff, kind: 'adjust', ts });
+    const b = a.batchId == null ? null : openBatch(db, a, a.batchId);
+    if (b && diff < 0 && b.qty_left < -diff) fail('That batch does not have enough left. Choose another batch, or oldest first');
+    if (b && diff > 0) {
+      db.run('UPDATE batches SET qty_left = ROUND(qty_left + ?, 6), qty_in = MAX(qty_in, ROUND(qty_left + ?, 6)) WHERE id = ?', diff, diff, b.id);
+      db.run(`INSERT INTO movements (batch_id, hotel_id, ingredient_id, kind, qty, unit_cost, reason, ts) VALUES (?,?,?,'adjust',?,?,?,?)`, b.id, a.hotelId, a.ingredientId, diff, b.unit_cost, a.reason, ts);
+    } else if (diff < 0) consumeFifo(db, { ...a, qty: -diff, kind: 'adjust', ts });
     else {
       const last = db.get<{ unit_cost: number }>('SELECT unit_cost FROM batches WHERE hotel_id = ? AND ingredient_id = ? ORDER BY (? AND qty_left > 0) DESC, received_on DESC, id DESC LIMIT 1', a.hotelId, a.ingredientId, isAverage(db, a.ingredientId) ? 1 : 0); // average items: the current average, if any is left
       if (!last) fail('This hotel has never stocked this ingredient. Record a purchase instead');
       addBatch(db, { ...a, purchaseId: null, receivedOn: ts.slice(0, 10), qty: diff, unitCost: last!.unit_cost, kind: 'adjust', ts });
+    }
+  });
+}
+
+/** Corrects what the stock on hand cost, in cents per g, ml or piece: one batch, or all of them without `batchId`.
+ *  Sales already made keep the cost they were saved with. Weighted average items have a single cost, so all batches change. */
+export function setBatchPrice(db: DB, a: { hotelId: number; ingredientId: number; batchId?: number | null; unitCost: number; ts?: string }) {
+  if (!(Number.isFinite(a.unitCost) && a.unitCost >= 0)) fail('Enter a price of zero or more');
+  const ts = a.ts ?? stamp();
+  return db.tx(() => {
+    hotel(db, a.hotelId);
+    const one = a.batchId == null || isAverage(db, a.ingredientId) ? null : openBatch(db, a, a.batchId);
+    const batches = one ? [one] : db.all<{ id: number; unit_cost: number }>('SELECT id, unit_cost FROM batches WHERE hotel_id = ? AND ingredient_id = ? AND qty_left > 0', a.hotelId, a.ingredientId);
+    if (!batches.length) fail('There is no stock to price', 409);
+    for (const b of batches) {
+      db.run('UPDATE batches SET unit_cost = ? WHERE id = ?', a.unitCost, b.id);
+      // Moves no stock. It is there as a record of the change.
+      db.run(`INSERT INTO movements (batch_id, hotel_id, ingredient_id, kind, qty, unit_cost, reason, ts) VALUES (?,?,?,'adjust',0,?,?,?)`, b.id, a.hotelId, a.ingredientId, a.unitCost, `Price changed from ${b.unit_cost}`, ts);
     }
   });
 }
@@ -118,7 +147,7 @@ export function addStockItem(db: DB, input: StockItemInput, ts = stamp()) {
 export function stock(db: DB, hotelIds: number[], withCost: boolean): StockRow[] {
   return hotelIds.flatMap((h) => {
     const batches = db.all<Batch & { ingredient_id: number; unit_cost: number }>(
-      `SELECT b.id, b.ingredient_id, b.received_on, b.qty_in, b.qty_left, b.unit_cost, COALESCE(p.supplier, CASE WHEN EXISTS (SELECT 1 FROM movements m WHERE m.hotel_id = b.hotel_id AND m.ingredient_id = b.ingredient_id AND m.batch_id = b.id AND m.kind = 'in')
+      `SELECT b.id, b.ingredient_id, b.received_on, b.qty_in, b.qty_left, b.unit_cost, COALESCE(p.invoice_no, '') invoice_no, COALESCE(p.supplier, CASE WHEN EXISTS (SELECT 1 FROM movements m WHERE m.hotel_id = b.hotel_id AND m.ingredient_id = b.ingredient_id AND m.batch_id = b.id AND m.kind = 'in')
          THEN 'Initial stock' ELSE 'Count correction' END) supplier
        FROM batches b LEFT JOIN purchases p ON p.id = b.purchase_id WHERE b.hotel_id = ? AND b.qty_left > 0 ORDER BY b.received_on, b.id`, h);
     const by = Map.groupBy(batches, (b) => b.ingredient_id);
@@ -287,7 +316,8 @@ export function history(db: DB, itemId: number, withCost: boolean): RecipeVersio
 }
 
 // ---- orders
-export interface OrderInput { type: OrderType; place?: string; payment: Payment; lines: { item_id: number; version_id: number; qty: number }[] }
+/** The cashier can leave out the service charge or the tax. Both are added unless `service` or `tax` is false. */
+export interface OrderInput { type: OrderType; place?: string; payment: Payment; service?: boolean; tax?: boolean; lines: { item_id: number; version_id: number; qty: number }[] }
 
 export function placeOrder(db: DB, hotelId: number, input: OrderInput, user: string, ts = stamp()) {
   if (!['table', 'room', 'takeaway'].includes(input.type) || !['cash', 'card', 'room'].includes(input.payment)) fail('Invalid order');
@@ -318,8 +348,8 @@ export function placeOrder(db: DB, hotelId: number, input: OrderInput, user: str
     if (short.length) fail(`Not enough stock: ${short.join(', ')}`, 409);
 
     const subtotal = lines.reduce((t, l) => t + l.price * l.qty, 0);
-    const service = Math.round((subtotal * h.service_pct) / 100);
-    const tax = Math.round(((subtotal + service) * h.tax_pct) / 100);
+    const service = input.service === false ? 0 : Math.round((subtotal * h.service_pct) / 100);
+    const tax = input.tax === false ? 0 : Math.round(((subtotal + service) * h.tax_pct) / 100);
     const seq = (db.get<{ s: number | null }>('SELECT MAX(seq) s FROM orders WHERE hotel_id = ?', hotelId)?.s ?? 0) + 1;
     const id = db.run('INSERT INTO orders (hotel_id, seq, no, ts, type, place, payment, subtotal, service, tax, total, cashier) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
       hotelId, seq, `${h.code}-${String(seq).padStart(5, '0')}`, ts, input.type, place, input.payment, subtotal, service, tax, subtotal + service + tax, user);

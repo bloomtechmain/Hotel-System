@@ -30,7 +30,7 @@ export interface RecipeVersion {
   sold?: number; revenue?: number; cogs?: number;
 }
 
-export interface Batch { id: number; received_on: string; qty_in: number; qty_left: number; supplier: string; unit_cost?: number }
+export interface Batch { id: number; received_on: string; qty_in: number; qty_left: number; supplier: string; invoice_no: string; unit_cost?: number }
 export interface StockRow extends Ingredient {
   hotel_id: HotelId; on_hand: number; reorder_level: number; batches: Batch[]; value?: number;
 }
@@ -61,6 +61,8 @@ export interface ItemReportRow {
   hotel_id: HotelId; item_id: number; version_id: number; version: number; name: string; category: string;
   unit_price: number; qty: number; revenue: number; cogs: number;
 }
+/** One hotel's trading on one day, before tax and service. Days without orders have no row. */
+export interface DayRow { day: string; hotel_id: HotelId; orders: number; revenue: number; cogs: number }
 export interface StockReportRow {
   hotel_id: HotelId; ingredient_id: number; name: string; unit: Unit; category: string;
   opening: number; received: number; sold: number; adjusted: number; closing: number; used_cost: number; adjusted_cost: number;

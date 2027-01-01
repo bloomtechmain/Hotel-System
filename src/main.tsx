@@ -6,6 +6,7 @@ import type { Group, HotelId, Me, Purchase, Role } from '../shared/types';
 import { api, currency, hotelFilter, tick, useAction, useData, useLiveUpdates, useRoute } from './lib';
 import { ErrorNote, Field, Icon, MeContext, Toast } from './ui';
 import { Pos } from './hotel/Pos';
+import { SalesPage } from './hotel/Sales';
 import { Hotels } from './hub/Hotels';
 import { Overview } from './hub/Overview';
 import { Reports } from './hub/Reports';
@@ -29,9 +30,9 @@ function Login({ onDone }: { onDone: () => void }) {
 function Shell({ me, signOut }: { me: Me; signOut: () => void }) {
   const [page, sub] = useRoute(), hub = me.role === 'hub';
   const { data: waiting } = useData<Purchase[]>(hub ? '/purchases?status=pending' : null);
-  const nav: [string, string][] = hub ? [['', 'Overview'], ['purchases', 'Purchases'], ['stock', 'Stock'], ['menus', 'Menus'], ['reports', 'Reports'], ['hotels', 'Hotels']] : [['', 'POS'], ['stock', 'Stock'], ['recipes', 'Recipes']];
+  const nav: [string, string][] = hub ? [['', 'Overview'], ['purchases', 'Purchases'], ['stock', 'Stock'], ['menus', 'Menus'], ['reports', 'Reports'], ['hotels', 'Hotels']] : [['', 'POS'], ['stock', 'Stock'], ['recipes', 'Recipes'], ['sales', 'Sales']];
   const at = nav.some((n) => n[0] === page) ? page : '';
-  const icon = (k: string) => (k === 'recipes' ? 'menus' : k || (hub ? 'overview' : 'pos')), [find, setFind] = useState(false);
+  const icon = (k: string) => (k === 'recipes' ? 'menus' : k === 'sales' ? 'reports' : k || (hub ? 'overview' : 'pos')), [find, setFind] = useState(false);
   useEffect(() => { const f = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !document.querySelector('dialog')) { e.preventDefault(); setFind(true); } }; addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, []);
   const go = Math.max(0, nav.findIndex((n) => n[0] === at));
   return <>
@@ -40,7 +41,7 @@ function Shell({ me, signOut }: { me: Me; signOut: () => void }) {
       <button className="find-btn" title="Ctrl+K" onClick={() => setFind(true)}><Icon name="find" />Find</button>
       <button onClick={() => { void api('/logout', 'POST').finally(signOut); }}><Icon name="out" />Sign out</button></header>
     <main key={at} className={!hub && at === '' ? 'full' : 'page'} data-h={me.hotelId ?? 0}>
-      {hub ? { '': <Overview />, purchases: <PurchasesPage />, stock: <StockPage />, menus: <MenuPage key={sub} initial={Number(sub)} />, reports: <Reports tab={sub} />, hotels: <Hotels /> }[at] : { '': <Pos />, stock: <StockPage />, recipes: <MenuPage key={sub} initial={Number(sub)} /> }[at]}
+      {hub ? { '': <Overview />, purchases: <PurchasesPage />, stock: <StockPage />, menus: <MenuPage key={sub} initial={Number(sub)} />, reports: <Reports tab={sub} />, hotels: <Hotels /> }[at] : { '': <Pos />, stock: <StockPage />, recipes: <MenuPage key={sub} initial={Number(sub)} />, sales: <SalesPage /> }[at]}
     </main>{find && <Finder nav={nav.map(([k, l]) => [k, l, icon(k)])} onClose={() => setFind(false)} />}</>;
 }
 

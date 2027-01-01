@@ -61,7 +61,8 @@ export function Flash({ value, children }: { value: number; children: ReactNode 
 const ICONS: Record<string, string> = {
   overview: 'M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z', purchases: 'M3 6h11v10H3zM14 9h4l3 4v3h-7zM7 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   stock: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8', menus: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM9 9h6M9 13h6', reports: 'M4 20h16M7 16v-5M12 16V5M17 16V9',
-  find: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5', hotels: 'M5 20V5h9v15M14 10h5v10M3 20h18M8 9h3M8 13h3', pos: 'M5 4h14v7H5zM3 15h18v5H3zM8 7.5h5M7 11v4M17 11v4', out: 'M10 4H5v16h5M14 8l4 4-4 4M18 12H9' };
+  find: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5', hotels: 'M5 20V5h9v15M14 10h5v10M3 20h18M8 9h3M8 13h3', sales: 'M3 6h18v12H3zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 12h.01M18 12h.01', profit: 'M4 17l6-6 4 4 6-8M15 7h5v5', orders: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
+  foodcost: 'M7 3v18M4 3v5a3 3 0 0 0 6 0V3M17 21V3c-3 2-4 5-4 10h4', pos: 'M5 4h14v7H5zM3 15h18v5H3zM8 7.5h5M7 11v4M17 11v4', out: 'M10 4H5v16h5M14 8l4 4-4 4M18 12H9' };
 export const Icon = ({ name }: { name: string }) => <svg className="icon" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
 export function Toast() {

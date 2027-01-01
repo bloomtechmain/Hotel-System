@@ -7,15 +7,17 @@ import { Dialog, Empty, ErrorNote, Flash, Loading, orderPlace, OrderDialog, Rece
 type Cart = Record<number, number>;
 /** Running orders by place: 'table:4', 'room:103', 'takeaway', or '' before a place is chosen. */
 type Tabs = Record<string, Cart>;
+/** What the cashier unticked, by the same places. Nothing here means service and tax are both added. */
+type Charge = 'service' | 'tax';
+type Off = Record<string, Partial<Record<Charge, boolean>>>;
 const placeOf = (key: string) => { const [type, place = ''] = key.split(':'); return { type: type as OrderType, place }; };
 const placeName = (key: string) => (key ? orderPlace(placeOf(key)) : 'No table yet');
 
 /** Running orders are kept on this till until they are paid, so a refresh does not lose them. */
-function useTabs(hotelId: number) {
-  const store = `running-orders-${hotelId}`;
-  const [tabs, setTabs] = useState<Tabs>(() => { try { return JSON.parse(localStorage.getItem(store) ?? '{}') as Tabs; } catch { return {}; } });
-  useEffect(() => { localStorage.setItem(store, JSON.stringify(tabs)); }, [store, tabs]);
-  return [tabs, setTabs] as const;
+function useSaved<T extends object>(store: string) {
+  const [v, setV] = useState<T>(() => { try { return JSON.parse(localStorage.getItem(store) ?? '{}') as T; } catch { return {} as T; } });
+  useEffect(() => { localStorage.setItem(store, JSON.stringify(v)); }, [store, v]);
+  return [v, setV] as const;
 }
 /** Sends a copy of the dish's plate from the key to the docket. */
 function fly(from: Element | null, to: Element | null) {
@@ -53,10 +55,10 @@ function CashPad({ total, busy, onBack, onPay }: { total: number; busy: boolean;
 
 export function Pos() {
   const me = useMe(), h = me.hotels[0], { data, error } = useData<MenuItem[]>('/menu'), { data: stock } = useData<StockRow[]>('/stock'), act = useAction();
-  const [tabs, setTabs] = useTabs(h.id), [at, setAt] = useState(''), [view, setView] = useState<'menu' | 'floor'>('menu'), [cat, setCat] = useState(''), [q, setQ] = useState('');
+  const [tabs, setTabs] = useSaved<Tabs>(`running-orders-${h.id}`), [off, setOff] = useSaved<Off>(`running-charges-${h.id}`), [at, setAt] = useState(''), [view, setView] = useState<'menu' | 'floor'>('menu'), [cat, setCat] = useState(''), [q, setQ] = useState('');
   const [cash, setCash] = useState(false), [done, setDone] = useState<{ o: OrderDetail; change?: number } | null>(null), [list, setList] = useState(false);
   const docket = useRef<HTMLElement>(null), search = useRef<HTMLInputElement>(null);
-  useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === '/' && !(e.target instanceof HTMLInputElement) && !document.querySelector('dialog')) { e.preventDefault(); setView('menu'); requestAnimationFrame(() => search.current?.focus()); } }; addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, []);
+  useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === '/' && !(e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') && !document.querySelector('dialog')) { e.preventDefault(); setView('menu'); requestAnimationFrame(() => search.current?.focus()); } }; addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, []);
   if (!data || !stock) return <Loading error={error} />;
 
   const menu = data.filter((m) => m.active), cart = tabs[at] ?? {}, lines = menu.filter((m) => cart[m.id]);
@@ -64,17 +66,25 @@ export function Pos() {
   const free = new Map(stock.map((s) => [s.id, s.on_hand]));
   for (const c of Object.values(tabs)) for (const m of menu) if (c[m.id]) for (const l of m.lines) free.set(l.ingredient_id, (free.get(l.ingredient_id) ?? 0) - l.qty * c[m.id]);
   const canAdd = (m: MenuItem) => Math.max(0, Math.min(...m.lines.map((l) => Math.floor((free.get(l.ingredient_id) ?? 0) / l.qty + 1e-6))));
-  const put = (key: string, c: Cart) => setTabs((t) => { const { [key]: _, ...rest } = t; return Object.keys(c).length ? { ...rest, [key]: c } : rest; });
+  const put = (key: string, c: Cart) => {
+    setTabs((t) => { const { [key]: _, ...rest } = t; return Object.keys(c).length ? { ...rest, [key]: c } : rest; });
+    if (!Object.keys(c).length) setOff(({ [key]: _, ...rest }) => rest);
+  };
   const add = (m: MenuItem, n: number) => { act.setError(''); const v = (cart[m.id] ?? 0) + n, { [m.id]: _, ...rest } = cart; put(at, v > 0 ? { ...cart, [m.id]: v } : rest); };
   const choose = (key: string) => {
-    if (!at && Object.keys(cart).length && key) setTabs((t) => { const { '': loose = {}, ...rest } = t, c = { ...(rest[key] ?? {}) }; for (const [id, n] of Object.entries(loose)) c[Number(id)] = (c[Number(id)] ?? 0) + n; return { ...rest, [key]: c }; });
+    if (!at && Object.keys(cart).length && key) {
+      // A place that already has an order keeps its own ticks.
+      setOff(({ '': loose = {}, ...rest }) => (tabs[key] ? rest : { ...rest, [key]: loose }));
+      setTabs((t) => { const { '': loose = {}, ...rest } = t, c = { ...(rest[key] ?? {}) }; for (const [id, n] of Object.entries(loose)) c[Number(id)] = (c[Number(id)] ?? 0) + n; return { ...rest, [key]: c }; });
+    }
     setAt(key); setView('menu'); setCash(false); act.setError('');
   };
-  const bill = (c: Cart) => { const sub = menu.reduce((t, m) => t + m.price * (c[m.id] ?? 0), 0), service = Math.round((sub * h.service_pct) / 100), tax = Math.round(((sub + service) * h.tax_pct) / 100); return { sub, service, tax, total: sub + service + tax }; };
-  const { sub, service, tax, total } = bill(cart), running = Object.entries(tabs).filter(([k, c]) => k && bill(c).sub > 0), totals = new Map(running.map(([k, c]) => [k, bill(c).total]));
+  const bill = (c: Cart, key: string) => { const sub = menu.reduce((t, m) => t + m.price * (c[m.id] ?? 0), 0), service = off[key]?.service ? 0 : Math.round((sub * h.service_pct) / 100), tax = off[key]?.tax ? 0 : Math.round(((sub + service) * h.tax_pct) / 100); return { sub, service, tax, total: sub + service + tax }; };
+  const { sub, service, tax, total } = bill(cart, at), running = Object.entries(tabs).filter(([k, c]) => k && bill(c, k).sub > 0), totals = new Map(running.map(([k, c]) => [k, bill(c, k).total]));
+  const charge = (k: Charge, label: string, value: number) => <div><label><input type="checkbox" disabled={!lines.length || act.busy} checked={!off[at]?.[k]} onChange={(e) => setOff({ ...off, [at]: { ...off[at], [k]: !e.target.checked } })} />{label}</label><span>{amount(value)}</span></div>;
   const pay = (payment: Payment, change?: number) => act.run(async () => {
     try {
-      const o = await api<OrderDetail>('/orders', 'POST', { ...placeOf(at), payment, lines: lines.map((m) => ({ item_id: m.id, version_id: m.version_id, qty: cart[m.id] })) });
+      const o = await api<OrderDetail>('/orders', 'POST', { ...placeOf(at), payment, service: !off[at]?.service, tax: !off[at]?.tax, lines: lines.map((m) => ({ item_id: m.id, version_id: m.version_id, qty: cart[m.id] })) });
       put(at, {}); setAt(''); setCash(false); setDone({ o, change });
     } catch (e) { tick.set(tick.get() + 1); throw e; }
   });
@@ -96,7 +106,7 @@ export function Pos() {
         <button className={`where ${at ? '' : 'none'}`} onClick={() => setView('floor')}><b>{placeName(at)}</b><span>{at ? 'Change' : 'Choose one'}</span></button>
         {cash && lines.length > 0 ? <CashPad total={total} busy={act.busy} onBack={() => setCash(false)} onPay={(g) => void pay('cash', g - total)} /> : <>
           <div className="lines">{!lines.length ? <p className="muted">Tap a dish and it lands here.</p> : lines.map((m) => <div className="line" key={m.id}><div><b>{m.name}</b><span className="n">{amount(m.price * cart[m.id])}</span></div><div className="step"><button aria-label={`One less ${m.name}`} onClick={() => add(m, -1)}>−</button><span key={cart[m.id]}>{cart[m.id]}</span><button aria-label={`One more ${m.name}`} disabled={!canAdd(m)} onClick={() => add(m, 1)}>+</button></div></div>)}</div>
-          <div className="sums"><div><span>Subtotal</span><span>{amount(sub)}</span></div>{h.service_pct > 0 && <div><span>Service {num(h.service_pct, 2)}%</span><span>{amount(service)}</span></div>}{h.tax_pct > 0 && <div><span>Tax {num(h.tax_pct, 2)}%</span><span>{amount(tax)}</span></div>}<div className="total"><span>{currency.get()}</span><Rolling value={total} format={amount} /></div></div></>}
+          <div className="sums"><div><span>Subtotal</span><span>{amount(sub)}</span></div>{h.service_pct > 0 && charge('service', `Service ${num(h.service_pct, 2)}%`, service)}{h.tax_pct > 0 && charge('tax', `Tax ${num(h.tax_pct, 2)}%`, tax)}<div className="total"><span>{currency.get()}</span><Rolling value={total} format={amount} /></div></div></>}
         <ErrorNote>{act.error}</ErrorNote>
       </div>
       {!cash && <><div className="pays">{at.startsWith('room') && <button className="primary big" disabled={blocked} onClick={() => pay('room')}>Charge to room</button>}<button className={at.startsWith('room') ? 'big' : 'primary big'} disabled={blocked} onClick={() => pay('card')}>Card</button><button className="big" disabled={blocked} onClick={() => setCash(true)}>Cash</button></div>

@@ -1,4 +1,4 @@
-import type { HotelId, ItemReportRow, OrderDetail, OrderLine, OrderSummary, RecipeChangeRow, RecipeLine, StockDraw, StockReportRow, SummaryReport, Totals } from '../shared/types.ts';
+import type { DayRow, HotelId, ItemReportRow, OrderDetail, OrderLine, OrderSummary, RecipeChangeRow, RecipeLine, StockDraw, StockReportRow, SummaryReport, Totals } from '../shared/types.ts';
 import { AppError, day, versionLines } from './core.ts';
 import type { DB } from './db.ts';
 
@@ -36,9 +36,13 @@ export function summary(db: DB, hotelIds: number[], r: Range): SummaryReport {
   return {
     ...r, prev_from: prev.from, prev_to: prev.to, bucket,
     hotels: hotelIds.map((h) => ({ hotel_id: h as HotelId, now: totals(db, h, r), prev: totals(db, h, prev) })),
-    series: keys.map((k) => ({ bucket: k, h1: val.get(`${k}|1`) ?? 0, h2: val.get(`${k}|2`) ?? 0 })),
+    series: keys.map((k) => ({ bucket: k, h1: (hotelIds.includes(1) && val.get(`${k}|1`)) || 0, h2: (hotelIds.includes(2) && val.get(`${k}|2`)) || 0 })),
   };
 }
+
+export const daily = (db: DB, h: number[], r: Range) => db.all<DayRow>(
+  `SELECT substr(o.ts, 1, 10) day, o.hotel_id, COUNT(*) orders, SUM(o.subtotal) revenue, SUM((SELECT SUM(cogs) FROM order_lines WHERE order_id = o.id)) cogs
+   FROM orders o WHERE o.status = 'paid' AND o.hotel_id IN (?,?) AND o.ts BETWEEN ? AND ? GROUP BY day, o.hotel_id ORDER BY day DESC, o.hotel_id`, ...pair(h), start(r), end(r));
 
 /** One row per dish *per recipe version*, read from what was recorded at the time of sale. */
 export const itemReport = (db: DB, h: number[], r: Range) => db.all<ItemReportRow>(

@@ -20,6 +20,9 @@ Sample prices are in LKR. The hub can change the currency label under Hotels; am
 To use it from other devices on the same network, set `HOST=0.0.0.0` (PowerShell: `$env:HOST='0.0.0.0'; npm start`)
 and change the hotel passwords first, under Hotels. This is a demo: put HTTPS in front of it before real use.
 
+**Vercel is for showing the demo only.** `vercel.json` builds it with `server/vercel-build.ts`. Vercel keeps no files, so the
+data lives in memory and goes back to fresh sample data at any time. For real use, run `npm start` on a host with a permanent disk.
+
 ## How it works
 
 - **Purchases.** A hotel reports what it bought. Stock does not move until the hub checks the notice and adds it.

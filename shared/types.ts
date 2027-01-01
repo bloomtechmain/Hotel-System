@@ -12,7 +12,10 @@ export interface Hotel {
 export interface Group { name: string; currency: string }
 export interface Me { username: string; role: Role; hotelId: HotelId | null; group: Group; hotels: Hotel[] }
 
-export interface Ingredient { id: number; name: string; unit: Unit; category: string }
+/** How stock is costed: by the oldest batch, or by the average of everything on hand. */
+export type CostMethod = 'fifo' | 'average';
+/** `stocked` is set once any hotel has held it. From then on the cost method is fixed. */
+export interface Ingredient { id: number; name: string; unit: Unit; category: string; method: CostMethod; stocked?: number }
 
 export interface RecipeLine { ingredient_id: number; name: string; unit: Unit; qty: number }
 /** Prices are integer cents. `cost` (cents per portion) is only sent to the hub. */

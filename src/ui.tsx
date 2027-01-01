@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { HotelId, Me, OrderDetail } from '../shared/types';
-import { amount, calm, currency, fmtDate, fmtTime, hotelFilter, iso, num, period, periods, qty, today, toast, useAction, useData, useRolling } from './lib';
+import type { HotelId, Me, OrderDetail, Unit } from '../shared/types';
+import { amount, calm, currency, fmtDate, fmtTime, hotelFilter, iso, num, period, periods, qty, scale, scales, today, toast, useAction, useData, useRolling } from './lib';
 
 export const MeContext = createContext<Me>(null!);
 export const useMe = () => useContext(MeContext);
@@ -24,6 +24,14 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
 export const Field = ({ label, hint, children, className = '' }: { label: string; hint?: string; children: ReactNode; className?: string }) => (
   <label className={`field ${className}`}><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>
 );
+/** A quantity with a choice of kg or g, L or ml. `s` is the place in `scales`. An untouched `base` amount is converted
+ *  when the unit changes; a number someone typed is left as typed. */
+export function QtyInput({ label, unit, value, s, base, onChange }: { label: string; unit?: Unit; value: string; s: number; base?: number; onChange: (v: { value: string; s: number }) => void }) {
+  const at = unit && scale(unit, s), all = unit ? scales(unit) : [];
+  const pick = (n: number) => onChange({ s: n, value: base !== undefined && value === String(base / at!.k) ? String(base / all[n].k) : value });
+  return <span className="affix"><input aria-label={label} inputMode="decimal" value={value} onChange={(e) => onChange({ value: e.target.value, s })} />
+    {all.length > 1 ? <select aria-label={`${label} unit`} value={all.indexOf(all.find((x) => x.label === at!.label)!)} onChange={(e) => pick(Number(e.target.value))}>{all.map((x, i) => <option key={x.label} value={i}>{x.label}</option>)}</select> : <i>{at?.label}</i>}</span>;
+}
 export function Seg<T extends string | number>({ value, options, onChange, label }: { value: T; options: { value: T; label: ReactNode }[]; onChange: (v: T) => void; label: string }) {
   const box = useRef<HTMLDivElement>(null), thumb = useRef<HTMLSpanElement>(null);
   // The white thumb is measured onto the active option, so it slides whatever the label widths are.

@@ -86,6 +86,53 @@ test('voiding returns stock to the same batches and drops the sale from reports'
   assert.throws(() => core.voidOrder(db, id), /already void/);
 });
 
+test('a new stock item starts with its initial stock and no purchase', () => {
+  const { db, rice } = setup();
+  const line = (hotel_id: number, qty = 0, cost = 0) => ({ hotel_id, qty, cost, reorder_level: 50 });
+  const add = (name: string, hotels: ReturnType<typeof line>[], unit = 'g') => core.addStockItem(db, { name, unit, category: 'Dry', hotels }, '2026-01-05 10:00:00');
+  const id = add('Salt', [line(1, 2000, 500), line(2)]);
+  const row = (h: number) => core.stock(db, [h], true).find((s) => s.id === id)!;
+  assert.deepEqual([row(1).on_hand, row(1).value, row(1).reorder_level, row(1).batches[0].supplier], [2000, 500, 50, 'Initial stock']);
+  assert.deepEqual([row(2).on_hand, row(2).batches.length], [0, 0]);
+  assert.equal(core.purchases(db, [1, 2]).length, 0);
+  const r = reports.stockReport(db, [1], { from: '2026-01-01', to: '2026-01-31' })[0];
+  assert.deepEqual([r.received, r.adjusted, r.closing], [2000, 0, 2000]);
+  core.adjustStock(db, { hotelId: 1, ingredientId: id, counted: 2100, reason: 'Count' });
+  assert.equal(row(1).batches[1].supplier, 'Count correction');
+  assert.equal(add('rice', [line(1, 10, 10)]), rice); // listed by a recipe, never stocked
+  assert.equal(core.onHand(db, 1, rice), 10);
+  assert.throws(() => add('salt', [line(1)]), /already has Salt/);
+  assert.throws(() => add('Rice', [line(2)], 'ml'), /different unit/);
+  assert.throws(() => add('Pepper', [line(1, 5, 5), line(2, 5, NaN)]), /Enter the cost/);
+  assert.equal(db.get(`SELECT 1 FROM ingredients WHERE name = 'Pepper'`), undefined); // nothing half-saved
+});
+
+test('a weighted average item is costed at the average, FIFO items are not', () => {
+  const { db, deliver } = setup();
+  const make = (name: string, method: 'fifo' | 'average') => {
+    const id = core.addStockItem(db, { name, unit: 'g', category: 'Dry', method, hotels: [{ hotel_id: 1, qty: 100, cost: 100, reorder_level: 0 }] }, '2026-01-02 08:00:00');
+    deliver(1, id, 300, 900, '2026-01-03'); // 100 at 1c, 300 at 3c: average 2.5c
+    const item = core.createItem(db, { hotel_id: 1, name, category: 'Mains', price: 5000, lines: [{ ingredient_id: id, qty: 100 }] }, 'hub', '2026-01-03 10:00:00');
+    const version_id = db.get<{ id: number }>('SELECT id FROM recipe_versions WHERE item_id = ?', item)!.id;
+    const order = core.placeOrder(db, 1, { type: 'table', place: '1', payment: 'cash', lines: [{ item_id: item, version_id, qty: 1 }] }, 'lakeside', '2026-01-04 12:00:00');
+    return { id, item, order, cogs: reports.orderDetail(db, [1], order, true).cogs };
+  };
+  const row = (id: number) => core.stock(db, [1], true).find((s) => s.id === id)!;
+  const fifo = make('Flour', 'fifo'), avg = make('Salt', 'average');
+  assert.deepEqual([fifo.cogs, row(fifo.id).value], [100, 900]);
+  assert.deepEqual([avg.cogs, row(avg.id).value], [250, 750]);
+  assert.equal(core.menu(db, [1], true).find((m) => m.id === avg.item)!.cost, 250);
+  core.adjustStock(db, { hotelId: 1, ingredientId: avg.id, counted: 400, reason: 'Count' }); // found stock comes in at the average
+  assert.equal(row(avg.id).value, 1000);
+  deliver(1, avg.id, 400, 3000, '2026-01-05'); // 800 worth 4000: 5c
+  assert.ok(row(avg.id).batches.every((b) => b.unit_cost === 5));
+  core.voidOrder(db, avg.order); // returns 100 at the 2.5c it was sold for
+  assert.deepEqual([row(avg.id).on_hand, Math.round(row(avg.id).value! * 1e6) / 1e6], [900, 4250]);
+  deliver(2, avg.id, 10, 90, '2026-01-05'); // the other hotel has its own average
+  assert.equal(core.stock(db, [2], true).find((s) => s.id === avg.id)!.batches[0].unit_cost, 9);
+  assert.throws(() => core.addStockItem(db, { name: 'Flour', unit: 'g', category: 'Dry', method: 'average', hotels: [{ hotel_id: 2, qty: 1, cost: 1, reorder_level: 0 }] }), /costed the other way/);
+});
+
 test('there are always exactly two hotels', () => {
   const { db } = setup();
   assert.throws(() => db.raw.exec(`INSERT INTO hotels VALUES (3,'X','X','','','',0,0,1,1,'')`), /CHECK/);
@@ -112,7 +159,7 @@ test('API: a hotel sees only itself, no costs, and no hub actions', async () => 
   assert.equal(menu[0].portions, 10);
   assert.equal((await station(`/menu/${item}/history`)).status, 404);
   for (const p of ['summary', 'items', 'stock', 'recipes']) assert.equal((await lake(`/reports/${p}?from=2026-01-01&to=2026-01-31`)).status, 403);
-  for (const [p, m] of [['/stock/adjust', 'POST'], ['/stock/level', 'PUT'], [`/menu/${item}/versions`, 'POST'], ['/menu', 'POST'], ['/purchases/1/post', 'POST'], ['/purchases/1/reject', 'POST'], ['/orders/1/void', 'POST'], ['/hotels/1', 'PATCH'], ['/group', 'PATCH'], ['/ingredients', 'POST'], [`/menu/${item}`, 'PATCH']])
+  for (const [p, m] of [['/stock/items', 'POST'], ['/stock/adjust', 'POST'], ['/stock/level', 'PUT'], [`/menu/${item}/versions`, 'POST'], ['/menu', 'POST'], ['/purchases/1/post', 'POST'], ['/purchases/1/reject', 'POST'], ['/orders/1/void', 'POST'], ['/hotels/1', 'PATCH'], ['/group', 'PATCH'], ['/ingredients', 'POST'], [`/menu/${item}`, 'PATCH']])
     assert.equal((await lake(p, m, {})).status, 403, `${m} ${p}`);
 
   const order = { type: 'table', place: '3', payment: 'card', lines: [{ item_id: item, version_id: ver(), qty: 1 }] };

@@ -1,6 +1,6 @@
 /** Business rules: purchases, FIFO stock, recipe versions, orders. No HTTP in here. */
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import type { Batch, Hotel, HotelId, Ingredient, MenuItem, OrderType, Payment, Purchase, PurchaseLine, RecipeLine, RecipeVersion, StockRow } from '../shared/types.ts';
+import type { Batch, CostMethod, Hotel, HotelId, Ingredient, MenuItem, OrderType, Payment, Purchase, PurchaseLine, RecipeLine, RecipeVersion, StockRow } from '../shared/types.ts';
 import type { DB } from './db.ts';
 
 export class AppError extends Error {
@@ -30,12 +30,22 @@ const hotel = (db: DB, id: number) => db.get<Hotel>('SELECT * FROM hotels WHERE 
 export const onHand = (db: DB, hotelId: number, ingredientId: number) =>
   r6(db.get<{ q: number | null }>('SELECT SUM(qty_left) q FROM batches WHERE hotel_id = ? AND ingredient_id = ? AND qty_left > 0', hotelId, ingredientId)?.q ?? 0);
 
+const isAverage = (db: DB, ingredientId: number) => db.get<{ method: CostMethod }>('SELECT method FROM ingredients WHERE id = ?', ingredientId)?.method === 'average';
+/** Weighted average items carry one cost: whenever stock comes in, every open batch is set to the new average.
+ *  Batches still empty oldest first, and what was paid stays on the purchase and the 'in' movement. */
+function settleAverage(db: DB, hotelId: number, ingredientId: number) {
+  if (!isAverage(db, ingredientId)) return;
+  const s = db.get<{ q: number | null; v: number }>('SELECT SUM(qty_left) q, SUM(qty_left * unit_cost) v FROM batches WHERE hotel_id = ? AND ingredient_id = ? AND qty_left > 0', hotelId, ingredientId)!;
+  if (s.q) db.run('UPDATE batches SET unit_cost = ? WHERE hotel_id = ? AND ingredient_id = ? AND qty_left > 0', s.v / s.q, hotelId, ingredientId);
+}
+
 function addBatch(db: DB, b: { hotelId: number; ingredientId: number; purchaseId: number | null; receivedOn: string; qty: number; unitCost: number; kind: 'in' | 'adjust'; reason?: string; ts: string }) {
   const id = db.run('INSERT INTO batches (hotel_id, ingredient_id, purchase_id, received_on, qty_in, qty_left, unit_cost) VALUES (?,?,?,?,?,?,?)',
     b.hotelId, b.ingredientId, b.purchaseId, b.receivedOn, b.qty, b.qty, b.unitCost);
   db.run('INSERT INTO movements (batch_id, hotel_id, ingredient_id, kind, qty, unit_cost, reason, ts) VALUES (?,?,?,?,?,?,?,?)',
     id, b.hotelId, b.ingredientId, b.kind, b.qty, b.unitCost, b.reason ?? '', b.ts);
   db.run('INSERT OR IGNORE INTO stock_levels (hotel_id, ingredient_id) VALUES (?,?)', b.hotelId, b.ingredientId);
+  settleAverage(db, b.hotelId, b.ingredientId);
 }
 
 /** Take `qty` from the oldest batches first. Returns the exact cost of what was taken, in cents. */
@@ -66,17 +76,50 @@ export function adjustStock(db: DB, a: { hotelId: number; ingredientId: number; 
     if (diff === 0) fail('The count matches the current stock, so there is nothing to change');
     if (diff < 0) consumeFifo(db, { ...a, qty: -diff, kind: 'adjust', ts });
     else {
-      const last = db.get<{ unit_cost: number }>('SELECT unit_cost FROM batches WHERE hotel_id = ? AND ingredient_id = ? ORDER BY received_on DESC, id DESC LIMIT 1', a.hotelId, a.ingredientId);
+      const last = db.get<{ unit_cost: number }>('SELECT unit_cost FROM batches WHERE hotel_id = ? AND ingredient_id = ? ORDER BY (? AND qty_left > 0) DESC, received_on DESC, id DESC LIMIT 1', a.hotelId, a.ingredientId, isAverage(db, a.ingredientId) ? 1 : 0); // average items: the current average, if any is left
       if (!last) fail('This hotel has never stocked this ingredient. Record a purchase instead');
       addBatch(db, { ...a, purchaseId: null, receivedOn: ts.slice(0, 10), qty: diff, unitCost: last!.unit_cost, kind: 'adjust', ts });
     }
   });
 }
 
+export interface StockItemInput { name: string; unit: string; category: string; method?: CostMethod; hotels: { hotel_id: number; qty: number; cost: number; reorder_level: number }[] }
+
+/** Puts an item on the stock list of one or both hotels, with any stock they already hold. `cost` is for the whole quantity, in cents.
+ *  The opening batch is an 'in' movement without a purchase. An ingredient that exists but is not stocked at the hotel yet is reused. */
+export function addStockItem(db: DB, input: StockItemInput, ts = stamp()) {
+  const name = String(input.name ?? '').trim(), category = String(input.category ?? '').trim();
+  if (!name || !category || !['g', 'ml', 'pcs'].includes(input.unit)) fail('Enter a name, unit and category');
+  if (input.method !== undefined && !['fifo', 'average'].includes(input.method)) fail('Choose FIFO or weighted average');
+  if (!Array.isArray(input.hotels) || !input.hotels.length) fail('Choose a hotel');
+  return db.tx(() => {
+    const known = db.get<Ingredient>('SELECT * FROM ingredients WHERE name = ?', name);
+    if (known && known.unit !== input.unit) fail(`${known.name} already exists with a different unit`, 409);
+    const id = known?.id ?? db.run('INSERT INTO ingredients (name, unit, category, method) VALUES (?,?,?,?)', name, input.unit, category, input.method ?? 'fifo');
+    if (known && input.method && input.method !== known.method) {
+      if (db.get('SELECT 1 FROM batches WHERE ingredient_id = ?', id)) fail(`${known.name} is already costed the other way`, 409);
+      db.run('UPDATE ingredients SET method = ? WHERE id = ?', input.method, id);
+    }
+    for (const l of input.hotels) {
+      const h = hotel(db, l.hotel_id);
+      // A recipe lists its ingredients at zero, so a listed item can still get its initial stock until the first batch arrives.
+      const listed = db.get('SELECT 1 FROM stock_levels WHERE hotel_id = ? AND ingredient_id = ?', h.id, id);
+      if (listed && (l.qty === 0 || db.get('SELECT 1 FROM batches WHERE hotel_id = ? AND ingredient_id = ?', h.id, id))) fail(`${h.name} already has ${known?.name ?? name} on its stock list`, 409);
+      if (!(Number.isFinite(l.qty) && l.qty >= 0)) fail('The initial stock must be zero or more');
+      if (!(Number.isFinite(l.reorder_level) && l.reorder_level >= 0)) fail('The reorder level must be zero or more');
+      if (l.qty > 0 && !(Number.isInteger(l.cost) && l.cost >= 0)) fail('Enter the cost of the initial stock');
+      db.run('INSERT INTO stock_levels (hotel_id, ingredient_id, reorder_level) VALUES (?,?,?) ON CONFLICT DO UPDATE SET reorder_level = excluded.reorder_level', h.id, id, l.reorder_level);
+      if (l.qty > 0) addBatch(db, { hotelId: h.id, ingredientId: id, purchaseId: null, receivedOn: ts.slice(0, 10), qty: l.qty, unitCost: l.cost / l.qty, kind: 'in', reason: 'Initial stock', ts });
+    }
+    return id;
+  });
+}
+
 export function stock(db: DB, hotelIds: number[], withCost: boolean): StockRow[] {
   return hotelIds.flatMap((h) => {
     const batches = db.all<Batch & { ingredient_id: number; unit_cost: number }>(
-      `SELECT b.id, b.ingredient_id, b.received_on, b.qty_in, b.qty_left, b.unit_cost, COALESCE(p.supplier, 'Count correction') supplier
+      `SELECT b.id, b.ingredient_id, b.received_on, b.qty_in, b.qty_left, b.unit_cost, COALESCE(p.supplier, CASE WHEN EXISTS (SELECT 1 FROM movements m WHERE m.hotel_id = b.hotel_id AND m.ingredient_id = b.ingredient_id AND m.batch_id = b.id AND m.kind = 'in')
+         THEN 'Initial stock' ELSE 'Count correction' END) supplier
        FROM batches b LEFT JOIN purchases p ON p.id = b.purchase_id WHERE b.hotel_id = ? AND b.qty_left > 0 ORDER BY b.received_on, b.id`, h);
     const by = Map.groupBy(batches, (b) => b.ingredient_id);
     return db.all<Ingredient & { reorder_level: number }>(
@@ -295,7 +338,10 @@ export function voidOrder(db: DB, id: number, ts = stamp()) {
     const o = db.get<{ hotel_id: number; status: string }>('SELECT hotel_id, status FROM orders WHERE id = ?', id) ?? fail('Order not found', 404);
     if (o.status === 'void') fail('This order is already void', 409);
     for (const m of db.all<{ batch_id: number; ingredient_id: number; qty: number; unit_cost: number }>(`SELECT * FROM movements WHERE order_id = ? AND kind = 'sale'`, id)) {
+      // The average may have moved since the sale, so the stock comes back at the cost it left with.
+      if (isAverage(db, m.ingredient_id)) db.run('UPDATE batches SET unit_cost = (qty_left * unit_cost + ? * ?) / (qty_left + ?) WHERE id = ?', -m.qty, m.unit_cost, -m.qty, m.batch_id);
       db.run('UPDATE batches SET qty_left = ROUND(qty_left + ?, 6) WHERE id = ?', -m.qty, m.batch_id);
+      settleAverage(db, o.hotel_id, m.ingredient_id);
       db.run(`INSERT INTO movements (batch_id, hotel_id, ingredient_id, kind, qty, unit_cost, order_id, ts) VALUES (?,?,?,'void',?,?,?,?)`, m.batch_id, o.hotel_id, m.ingredient_id, -m.qty, m.unit_cost, id, ts);
     }
     db.run(`UPDATE orders SET status = 'void' WHERE id = ?`, id);

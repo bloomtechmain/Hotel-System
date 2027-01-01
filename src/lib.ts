@@ -102,6 +102,9 @@ export const qty = (n: number, unit: Unit) => {
   if (unit === 'pcs') return `${num(n, 2)} ${n === 1 ? 'pc' : 'pcs'}`;
   return Math.abs(n) >= 1000 ? `${num(n / 1000, 2)} ${unit === 'g' ? 'kg' : 'L'}` : `${num(n, 1)} ${unit}`;
 };
+/** The units an amount can be typed in, large one first. Everything is stored in g, ml or pcs. */
+export const scales = (unit: Unit) => (unit === 'g' ? [{ label: 'kg', k: 1000 }, { label: 'g', k: 1 }] : unit === 'ml' ? [{ label: 'L', k: 1000 }, { label: 'ml', k: 1 }] : [{ label: 'pcs', k: 1 }]);
+export const scale = (unit: Unit, s: number) => scales(unit)[s] ?? scales(unit)[0];
 /** Purchases are typed in kg, litres or pieces and stored in g, ml or pcs. */
 export const bulk = (unit: Unit) => (unit === 'g' ? { label: 'kg', k: 1000 } : unit === 'ml' ? { label: 'L', k: 1000 } : { label: 'pcs', k: 1 });
 export const cents = (s: string) => (s.trim() === '' ? NaN : Math.round(Number(s) * 100));

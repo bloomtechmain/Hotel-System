@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlit
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+const METHOD_COLUMN = `method TEXT NOT NULL DEFAULT 'fifo' CHECK (method IN ('fifo','average'))`;
 const SCHEMA = `
 CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL, currency TEXT NOT NULL);
 
@@ -21,7 +22,8 @@ CREATE TABLE sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES
 
 CREATE TABLE ingredients (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  unit TEXT NOT NULL CHECK (unit IN ('g','ml','pcs')), category TEXT NOT NULL);
+  unit TEXT NOT NULL CHECK (unit IN ('g','ml','pcs')), category TEXT NOT NULL,
+  ${METHOD_COLUMN});
 CREATE TABLE stock_levels (
   hotel_id INTEGER NOT NULL REFERENCES hotels(id), ingredient_id INTEGER NOT NULL REFERENCES ingredients(id),
   reorder_level REAL NOT NULL DEFAULT 0, PRIMARY KEY (hotel_id, ingredient_id));
@@ -91,6 +93,8 @@ export class DB {
     this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;');
     this.isNew = !this.raw.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'hotels'`).get();
     if (this.isNew) this.raw.exec(SCHEMA);
+    // Databases made before the cost method existed: everything in them is FIFO.
+    else if (!this.raw.prepare(`SELECT 1 FROM pragma_table_info('ingredients') WHERE name = 'method'`).get()) this.raw.exec(`ALTER TABLE ingredients ADD COLUMN ${METHOD_COLUMN}`);
   }
   private stmt(sql: string) {
     let s = this.cache.get(sql);

@@ -84,7 +84,7 @@ export function createApp(db: DB) {
   }));
 
   // ---- shared by hotels and hub (cost figures go to the hub only)
-  app.get('/ingredients', (c) => c.json(db.all<Ingredient>('SELECT * FROM ingredients ORDER BY category, name')));
+  app.get('/ingredients', (c) => c.json(db.all<Ingredient>('SELECT i.*, EXISTS (SELECT 1 FROM batches WHERE ingredient_id = i.id) stocked FROM ingredients i ORDER BY category, name')));
   app.get('/menu', (c) => c.json(core.menu(db, scope(c), isHub(c))));
   app.get('/menu/:id/history', (c) => {
     const item = db.get<{ hotel_id: number }>('SELECT hotel_id FROM menu_items WHERE id = ?', id(c));
@@ -129,6 +129,7 @@ export function createApp(db: DB) {
   app.patch('/menu/:id', async (c) => { hubOnly(c); const b = await body(c); db.run('UPDATE menu_items SET active = ? WHERE id = ?', b.active ? 1 : 0, id(c)); changed(); return c.json({ ok: true }); });
   app.post('/purchases/:id/post', async (c) => { hubOnly(c); changed(core.postPurchase(db, id(c), c.get('user').username, await body(c))); return c.json({ ok: true }); });
   app.post('/purchases/:id/reject', async (c) => { hubOnly(c); changed(core.rejectPurchase(db, id(c), c.get('user').username, (await body(c)).reason)); return c.json({ ok: true }); });
+  app.post('/stock/items', async (c) => { hubOnly(c); const iid = core.addStockItem(db, await body(c)); changed(); return c.json({ id: iid }, 201); });
   app.post('/stock/adjust', async (c) => {
     hubOnly(c);
     const b = await body(c);

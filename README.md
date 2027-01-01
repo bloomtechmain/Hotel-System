@@ -24,6 +24,7 @@ and change the hotel passwords first, under Hotels. This is a demo: put HTTPS in
 
 - **Purchases.** A hotel reports what it bought. Stock does not move until the hub checks the notice and adds it.
 - **FIFO.** Every delivery is a batch with its own unit cost. Each sale draws from the oldest batch by purchase date, and the exact cost is stored on the sale.
+- **Weighted average.** Chosen per item when the hub adds it under Stock. Each receipt resets the item's open batches to the new average cost, per hotel. The method is fixed once the item has held stock.
 - **Recipe versions.** Changing a recipe or price adds a version from that moment on; old versions are read-only in the database. Each sale points at its version, so past reports do not change.
 - **Two hotels.** The database refuses a third hotel or a deletion, and the API has no route for either. The hub can configure both.
 - **Hotel access** is enforced on the server. Hotels get no batch costs, margins, reports or data from the other hotel.
